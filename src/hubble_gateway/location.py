@@ -290,7 +290,7 @@ class UBXLocationProvider(LocationProvider):
                         source="gps",
                         gps_state="fix",
                         fix_count=self._fix_count,
-                        hdop=pvt.pdop,
+                        pdop=pvt.pdop,
                         sat_count=pvt.num_sv,
                         speed_ms=pvt.ground_speed_ms,
                         course_deg=pvt.heading_deg,
