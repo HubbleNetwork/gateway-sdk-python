@@ -53,7 +53,7 @@ class FixedLocationProvider(LocationProvider):
         self._location = Location(
             latitude=latitude,
             longitude=longitude,
-            source="fixed" if latitude and longitude else "unknown",
+            source="fixed" if latitude is not None and longitude is not None else "unknown",
         )
 
     async def get_location(self) -> Location:
@@ -98,7 +98,10 @@ class GPSKalmanFilter:
         k_lon = self._p_lon / (self._p_lon + self._measurement_noise)
 
         self._state_lat = self._state_lat + k_lat * (lat - self._state_lat)
-        self._state_lon = self._state_lon + k_lon * (lon - self._state_lon)
+        # Take the short way round so the estimate does not swing through 0
+        # when the fix crosses the antimeridian.
+        d_lon = (lon - self._state_lon + 180.0) % 360.0 - 180.0
+        self._state_lon = (self._state_lon + k_lon * d_lon + 180.0) % 360.0 - 180.0
 
         self._p_lat = (1 - k_lat) * self._p_lat
         self._p_lon = (1 - k_lon) * self._p_lon
@@ -126,7 +129,7 @@ class SerialGPSLocationProvider(LocationProvider):
         self._location = Location(
             latitude=fallback_lat,
             longitude=fallback_lon,
-            source="gps-fallback" if fallback_lat else "unknown",
+            source="gps-fallback" if fallback_lat is not None else "unknown",
             gps_state="off",
         )
         self._running = False
@@ -258,7 +261,7 @@ class UBXLocationProvider(LocationProvider):
         self._location = Location(
             latitude=fallback_lat,
             longitude=fallback_lon,
-            source="gps-fallback" if fallback_lat else "unknown",
+            source="gps-fallback" if fallback_lat is not None else "unknown",
             gps_state="off",
         )
 
