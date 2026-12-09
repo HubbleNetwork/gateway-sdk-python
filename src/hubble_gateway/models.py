@@ -56,6 +56,7 @@ class Location(BaseModel):
     gps_state: str = "off"
     fix_count: int = 0
     hdop: float | None = None
+    pdop: float | None = None
     sat_count: int | None = None
     speed_ms: float | None = None
     course_deg: float | None = None

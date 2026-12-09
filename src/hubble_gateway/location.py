@@ -13,6 +13,9 @@ from hubble_gateway.models import Location
 
 logger = structlog.get_logger(__name__)
 
+# Above this ground speed the NMEA provider reports the raw fix (see _parse_rmc).
+MOVING_SPEED_MS = 2.0
+
 
 def parse_nmea_coordinate(value: str, direction: str) -> float | None:
     """Parse NMEA coordinate (DDMM.MMMMM or DDDMM.MMMMM) to decimal degrees."""
@@ -53,7 +56,7 @@ class FixedLocationProvider(LocationProvider):
         self._location = Location(
             latitude=latitude,
             longitude=longitude,
-            source="fixed" if latitude and longitude else "unknown",
+            source="fixed" if latitude is not None and longitude is not None else "unknown",
         )
 
     async def get_location(self) -> Location:
@@ -85,6 +88,12 @@ class GPSKalmanFilter:
         self._p_lat: float = 1.0
         self._p_lon: float = 1.0
 
+    def reset(self) -> None:
+        self._state_lat = None
+        self._state_lon = None
+        self._p_lat = 1.0
+        self._p_lon = 1.0
+
     def update(self, lat: float, lon: float) -> tuple[float, float]:
         if self._state_lat is None or self._state_lon is None:
             self._state_lat = lat
@@ -98,7 +107,10 @@ class GPSKalmanFilter:
         k_lon = self._p_lon / (self._p_lon + self._measurement_noise)
 
         self._state_lat = self._state_lat + k_lat * (lat - self._state_lat)
-        self._state_lon = self._state_lon + k_lon * (lon - self._state_lon)
+        # Take the short way round so the estimate does not swing through 0
+        # when the fix crosses the antimeridian.
+        d_lon = (lon - self._state_lon + 180.0) % 360.0 - 180.0
+        self._state_lon = (self._state_lon + k_lon * d_lon + 180.0) % 360.0 - 180.0
 
         self._p_lat = (1 - k_lat) * self._p_lat
         self._p_lon = (1 - k_lon) * self._p_lon
@@ -126,7 +138,7 @@ class SerialGPSLocationProvider(LocationProvider):
         self._location = Location(
             latitude=fallback_lat,
             longitude=fallback_lon,
-            source="gps-fallback" if fallback_lat else "unknown",
+            source="gps-fallback" if fallback_lat is not None else "unknown",
             gps_state="off",
         )
         self._running = False
@@ -198,11 +210,17 @@ class SerialGPSLocationProvider(LocationProvider):
                 return
             lat = parse_nmea_coordinate(parts[3], parts[4])
             lon = parse_nmea_coordinate(parts[5], parts[6])
+            speed_ms = None
             if len(parts) > 7 and parts[7]:
-                self._speed_ms = float(parts[7]) * 0.514444
+                speed_ms = self._speed_ms = float(parts[7]) * 0.514444
             if len(parts) > 8 and parts[8]:
                 self._course_deg = float(parts[8])
             if lat is not None and lon is not None:
+                if speed_ms is not None and speed_ms > MOVING_SPEED_MS:
+                    # The filter models a receiver standing still and would trail a
+                    # moving one by hundreds of metres. Restart it, so it returns
+                    # this fix as is.
+                    self._kalman.reset()
                 filtered_lat, filtered_lon = self._kalman.update(lat, lon)
                 self._fix_count += 1
                 self._location = Location(
@@ -258,7 +276,7 @@ class UBXLocationProvider(LocationProvider):
         self._location = Location(
             latitude=fallback_lat,
             longitude=fallback_lon,
-            source="gps-fallback" if fallback_lat else "unknown",
+            source="gps-fallback" if fallback_lat is not None else "unknown",
             gps_state="off",
         )
 
@@ -290,7 +308,7 @@ class UBXLocationProvider(LocationProvider):
                         source="gps",
                         gps_state="fix",
                         fix_count=self._fix_count,
-                        hdop=pvt.pdop,
+                        pdop=pvt.pdop,
                         sat_count=pvt.num_sv,
                         speed_ms=pvt.ground_speed_ms,
                         course_deg=pvt.heading_deg,
