@@ -7,6 +7,17 @@ from hubble_gateway.location import (
     UBXLocationProvider,
 )
 
+M_PER_DEG_LAT = 111_320
+
+
+def _rmc(lat: float, lon: float, knots: float) -> str:
+    lat_min = (lat - int(lat)) * 60
+    lon_min = (lon - int(lon)) * 60
+    return (
+        f"$GPRMC,120000.00,A,{int(lat):02d}{lat_min:08.5f},N,"
+        f"{int(lon):03d}{lon_min:08.5f},E,{knots:.1f},0.0,091226,,,A*00"
+    )
+
 
 def test_kalman_longitude_across_antimeridian():
     k = GPSKalmanFilter()
@@ -43,3 +54,21 @@ async def test_fallback_at_zero_latitude_is_used(provider_cls):
     loc = await provider.get_location()
     assert loc.source == "gps-fallback"
     assert (loc.latitude, loc.longitude) == (0.0, 32.5)
+
+
+def test_nmea_moving_receiver_reports_raw_fix():
+    provider = SerialGPSLocationProvider(port="/dev/null")
+    speed_ms = 25.0
+    for second in range(60):
+        lat = 60.0 + second * speed_ms / M_PER_DEG_LAT
+        provider._parse_rmc(_rmc(lat, 24.0, knots=speed_ms / 0.514444))
+    lag_m = (lat - provider._location.latitude) * M_PER_DEG_LAT
+    assert abs(lag_m) < 1.0
+
+
+def test_nmea_stationary_receiver_is_still_filtered():
+    provider = SerialGPSLocationProvider(port="/dev/null")
+    for second in range(30):
+        jitter = 0.0001 if second % 2 else -0.0001  # about 11 m either way
+        provider._parse_rmc(_rmc(60.0 + jitter, 24.0, knots=0.2))
+    assert provider._location.latitude == pytest.approx(60.0, abs=0.00003)

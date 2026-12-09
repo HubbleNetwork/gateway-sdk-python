@@ -13,6 +13,9 @@ from hubble_gateway.models import Location
 
 logger = structlog.get_logger(__name__)
 
+# Above this ground speed the NMEA provider reports the raw fix (see _parse_rmc).
+MOVING_SPEED_MS = 2.0
+
 
 def parse_nmea_coordinate(value: str, direction: str) -> float | None:
     """Parse NMEA coordinate (DDMM.MMMMM or DDDMM.MMMMM) to decimal degrees."""
@@ -84,6 +87,12 @@ class GPSKalmanFilter:
         self._state_lon: float | None = None
         self._p_lat: float = 1.0
         self._p_lon: float = 1.0
+
+    def reset(self) -> None:
+        self._state_lat = None
+        self._state_lon = None
+        self._p_lat = 1.0
+        self._p_lon = 1.0
 
     def update(self, lat: float, lon: float) -> tuple[float, float]:
         if self._state_lat is None or self._state_lon is None:
@@ -201,11 +210,17 @@ class SerialGPSLocationProvider(LocationProvider):
                 return
             lat = parse_nmea_coordinate(parts[3], parts[4])
             lon = parse_nmea_coordinate(parts[5], parts[6])
+            speed_ms = None
             if len(parts) > 7 and parts[7]:
-                self._speed_ms = float(parts[7]) * 0.514444
+                speed_ms = self._speed_ms = float(parts[7]) * 0.514444
             if len(parts) > 8 and parts[8]:
                 self._course_deg = float(parts[8])
             if lat is not None and lon is not None:
+                if speed_ms is not None and speed_ms > MOVING_SPEED_MS:
+                    # The filter models a receiver standing still and would trail a
+                    # moving one by hundreds of metres. Restart it, so it returns
+                    # this fix as is.
+                    self._kalman.reset()
                 filtered_lat, filtered_lon = self._kalman.update(lat, lon)
                 self._fix_count += 1
                 self._location = Location(
