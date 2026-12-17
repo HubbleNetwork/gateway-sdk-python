@@ -16,6 +16,8 @@ NAV_CLASS = 0x01
 NAV_PVT_ID = 0x07
 NAV_PVT_PAYLOAD_LEN = 92
 READ_PVT_TIMEOUT_S = 10.0
+# After a NAV-PVT, keep reading this long for frames already queued behind it.
+DRAIN_TIMEOUT_S = 0.1
 
 
 def _ubx_checksum(data: bytes) -> tuple[int, int]:
@@ -131,7 +133,7 @@ class UBXReader:
         """Enable UBX NAV-PVT output on UART (persisted to flash)."""
         if self._writer is None:
             return
-        kv = struct.pack("<IB", 0x10750001, 1)  # CFG-UART2OUTPROT-UBX = true
+        kv = struct.pack("<IB", 0x10760001, 1)  # CFG-UART2OUTPROT-UBX = true
         kv += struct.pack("<IB", 0x20910008, 1)  # CFG-MSGOUT-UBX_NAV_PVT_UART2 = 1
         payload = struct.pack("<BBH", 0x00, 0x07, 0x0000) + kv
         frame = _ubx_frame(0x06, 0x8A, payload)
@@ -145,13 +147,26 @@ class UBXReader:
             self._writer.write(NAV_PVT_POLL)
 
     async def read_pvt(self) -> UBXNavPVT | None:
+        """Poll NAV-PVT and return the newest solution received.
+
+        The receiver also sends NAV-PVT periodically, so frames can queue up
+        between calls. Those are drained and only the newest one is returned.
+        """
         if self._reader is None:
             raise RuntimeError("call start() first")
 
         self._poll_pvt()
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + READ_PVT_TIMEOUT_S
+        pvt = await self._read_next_pvt(loop.time() + READ_PVT_TIMEOUT_S)
+        while pvt is not None:
+            newer = await self._read_next_pvt(loop.time() + DRAIN_TIMEOUT_S)
+            if newer is None:
+                break
+            pvt = newer
+        return pvt
 
+    async def _read_next_pvt(self, deadline: float) -> UBXNavPVT | None:
+        loop = asyncio.get_running_loop()
         while True:
             remaining = deadline - loop.time()
             if remaining <= 0:
